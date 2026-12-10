@@ -346,6 +346,40 @@ archive checksum together.
 
 ---
 
+### `reusable-pr-issue-link.yml`
+
+Checks that a pull request links an issue, so merged work shows up on the
+project board. A PR passes when it has a closing reference (`Closes #12`, or
+linked in the Development sidebar) or names an issue anywhere in its
+description (`#12`, `owner/repo#12`, or an issue URL). References to pull
+requests and references inside HTML comments do not count. Bot PRs and PRs
+with the exempt label are skipped.
+
+Run it from its own workflow, so that label changes do not re-run the whole
+PR validation:
+
+```yaml
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, edited, reopened, synchronize, labeled, unlabeled]
+
+jobs:
+  issue-link:
+    permissions:
+      pull-requests: read
+      issues: read
+    uses: naira-project/naira-github-workflows/.github/workflows/reusable-pr-issue-link.yml@main
+    with:
+      enforce: false        # warn only; set true (default) to fail the check
+      exempt-label: no-issue
+```
+
+Issues in private repositories that the caller's `GITHUB_TOKEN` cannot read
+are not counted.
+
+---
+
 ### `reusable-security-scan.yml`
 
 Runs Trivy (filesystem and/or image) and `govulncheck` for Go projects.
