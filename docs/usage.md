@@ -375,8 +375,10 @@ jobs:
       exempt-label: no-issue
 ```
 
-Issues in private repositories that the caller's `GITHUB_TOKEN` cannot read
-are not counted.
+The caller's `GITHUB_TOKEN` cannot read other private repositories. A
+reference to another repository of the same owner that it cannot read is
+accepted without checking that it is an issue. Same-repository references are
+always checked.
 
 ---
 

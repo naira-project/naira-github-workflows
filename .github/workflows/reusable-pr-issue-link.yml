@@ -35,6 +35,8 @@ jobs:
           ENFORCE: ${{ inputs.enforce }}
           EXEMPT_LABEL: ${{ inputs.exempt-label }}
         run: |
+          # GraphQL and jq variables below are single-quoted on purpose.
+          # shellcheck disable=SC2016
           set -euo pipefail
 
           # Read the PR from the API, not the event payload, so a re-run sees
@@ -64,6 +66,9 @@ jobs:
 
           # 2. Any other issue reference in the body: #12, owner/repo#12, or an
           #    issue URL. Each candidate must resolve to an issue, not a PR.
+          #    GITHUB_TOKEN cannot read other private repos: a reference to
+          #    another repo of the same owner that cannot be read is accepted
+          #    unverified.
           if [[ -z "$linked" ]]; then
             body=$(jq -r '.body // ""' <<<"$pr" | perl -0pe 's/<!--.*?-->//gs')
             name='[A-Za-z0-9_.-]+'
@@ -71,12 +76,19 @@ jobs:
             refs=$(grep -oE "$pattern" <<<"$body" \
               | sed -E 's#^https://github\.com/([^/]+/[^/]+)/issues/#\1\##; s#^\##'"${REPO}"'\##' \
               | sort -u | head -n 10 || true)
-            for ref in $refs; do
-              if [[ $(gh api "repos/${ref%#*}/issues/${ref##*#}" --jq 'has("pull_request") | not' 2>/dev/null) == "true" ]]; then
-                linked=$ref
+            while read -r ref; do
+              [[ -n "$ref" ]] || continue
+              repo=${ref%#*}
+              if is_issue=$(gh api "repos/${repo}/issues/${ref##*#}" --jq 'has("pull_request") | not' 2>/dev/null); then
+                if [[ "$is_issue" == "true" ]]; then
+                  linked=$ref
+                  break
+                fi
+              elif [[ "$repo" != "$REPO" && "${repo%/*}" == "${REPO%/*}" ]]; then
+                linked="${ref} (not verified, no read access)"
                 break
               fi
-            done
+            done <<<"$refs"
           fi
 
           if [[ -n "$linked" ]]; then
