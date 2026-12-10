@@ -1,0 +1,106 @@
+# SPDX-FileCopyrightText: 2026 Naira Project Contributors
+# SPDX-License-Identifier: Apache-2.0
+
+name: Reusable · PR Issue Link
+
+on:
+  workflow_call:
+    inputs:
+      enforce:
+        description: "Fail when the PR has no linked issue. false only warns."
+        type: boolean
+        default: true
+      exempt-label:
+        description: "PR label that skips the check"
+        type: string
+        default: "no-issue"
+
+permissions: {}
+
+jobs:
+  issue-link:
+    name: Linked issue
+    if: github.event_name == 'pull_request' || github.event_name == 'pull_request_target'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+      issues: read
+    steps:
+      - name: Check for a linked issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          ENFORCE: ${{ inputs.enforce }}
+          EXEMPT_LABEL: ${{ inputs.exempt-label }}
+        run: |
+          set -euo pipefail
+
+          # Read the PR from the API, not the event payload, so a re-run sees
+          # the current body and labels.
+          pr=$(gh api "repos/${REPO}/pulls/${PR_NUMBER}")
+
+          if [[ $(jq -r '.user.type' <<<"$pr") == "Bot" ]]; then
+            echo "Bot PR, skipped."
+            exit 0
+          fi
+          # shellcheck disable=SC2016 # $l is a jq variable
+          if jq -e --arg l "$EXEMPT_LABEL" 'any(.labels[]; .name == $l)' <<<"$pr" >/dev/null; then
+            echo "Label '${EXEMPT_LABEL}' set, skipped."
+            exit 0
+          fi
+
+          # 1. Issues linked by a closing keyword or the Development sidebar.
+          # shellcheck disable=SC2016 # $o, $r, $n are GraphQL variables
+          query='query($o: String!, $r: String!, $n: Int!) {
+            repository(owner: $o, name: $r) {
+              pullRequest(number: $n) {
+                closingIssuesReferences(first: 10) { nodes { number repository { nameWithOwner } } }
+              }
+            }
+          }'
+          linked=$(gh api graphql -f query="$query" -f o="${REPO%/*}" -f r="${REPO#*/}" -F n="$PR_NUMBER" \
+            --jq '.data.repository.pullRequest.closingIssuesReferences.nodes[]
+                  | "\(.repository.nameWithOwner)#\(.number)"' | head -n 1)
+
+          # 2. Any other issue reference in the body: #12, owner/repo#12, or an
+          #    issue URL. Each candidate must resolve to an issue, not a PR.
+          #    GITHUB_TOKEN cannot read other private repos: a reference to
+          #    another repo of the same owner that cannot be read is accepted
+          #    unverified.
+          if [[ -z "$linked" ]]; then
+            body=$(jq -r '.body // ""' <<<"$pr" | perl -0pe 's/<!--.*?-->//gs')
+            name='[A-Za-z0-9_.-]+'
+            pattern="https://github\.com/${name}/${name}/issues/[0-9]+|(${name}/${name})?#[0-9]+"
+            refs=$(grep -oE "$pattern" <<<"$body" \
+              | sed -E 's#^https://github\.com/([^/]+/[^/]+)/issues/#\1\##; s#^\##'"${REPO}"'\##' \
+              | sort -u | head -n 10 || true)
+            while read -r ref; do
+              [[ -n "$ref" ]] || continue
+              repo=${ref%#*}
+              if is_issue=$(gh api "repos/${repo}/issues/${ref##*#}" --jq 'has("pull_request") | not' 2>/dev/null); then
+                if [[ "$is_issue" == "true" ]]; then
+                  linked=$ref
+                  break
+                fi
+              elif [[ "$repo" != "$REPO" && "${repo%/*}" == "${REPO%/*}" ]]; then
+                linked="${ref} (not verified, no read access)"
+                break
+              fi
+            done <<<"$refs"
+          fi
+
+          if [[ -n "$linked" ]]; then
+            echo "Linked issue: ${linked}" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          msg="No linked issue. Add 'Closes #<n>' or 'Refs <owner>/<repo>#<n>' to the PR description,"
+          msg+=" or the '${EXEMPT_LABEL}' label."
+          echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$ENFORCE" == "true" ]]; then
+            echo "::error::${msg}"
+            exit 1
+          fi
+          echo "::warning::${msg}"
