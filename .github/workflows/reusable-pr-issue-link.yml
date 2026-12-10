@@ -35,8 +35,6 @@ jobs:
           ENFORCE: ${{ inputs.enforce }}
           EXEMPT_LABEL: ${{ inputs.exempt-label }}
         run: |
-          # GraphQL and jq variables below are single-quoted on purpose.
-          # shellcheck disable=SC2016
           set -euo pipefail
 
           # Read the PR from the API, not the event payload, so a re-run sees
@@ -47,12 +45,14 @@ jobs:
             echo "Bot PR, skipped."
             exit 0
           fi
+          # shellcheck disable=SC2016 # $l is a jq variable
           if jq -e --arg l "$EXEMPT_LABEL" 'any(.labels[]; .name == $l)' <<<"$pr" >/dev/null; then
             echo "Label '${EXEMPT_LABEL}' set, skipped."
             exit 0
           fi
 
           # 1. Issues linked by a closing keyword or the Development sidebar.
+          # shellcheck disable=SC2016 # $o, $r, $n are GraphQL variables
           query='query($o: String!, $r: String!, $n: Int!) {
             repository(owner: $o, name: $r) {
               pullRequest(number: $n) {
